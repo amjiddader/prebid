@@ -1,4 +1,4 @@
-Cloudflare Origin CA files for the domain in `config.env`.
+Cloudflare Origin CA files for the domain in `.env`.
 
 - `cloudflare-origin.pem`: certificate (PEM, may include the chain). Safe to commit.
 - `cloudflare-origin.key`: private key (PEM). Git-ignored by default. Copy it to the server yourself.

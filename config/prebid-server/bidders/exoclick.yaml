@@ -1,0 +1,18 @@
+# ExoClick as a custom bidder: alias of the generic OpenRTB adapter "epom".
+# Off until .env has EXOCLICK_ENABLED=yes and EXOCLICK_ENDPOINT=<OpenRTB URL from ExoClick>. See guide.md.
+aliasOf: epom
+disabled: true
+endpoint: "https://set-exoclick-endpoint-in-env.invalid/openrtb2"
+maintainer:
+  email: "ops@furystream.com"
+capabilities:
+  app:
+    mediaTypes:
+      - banner
+      - video
+      - native
+  site:
+    mediaTypes:
+      - banner
+      - video
+      - native

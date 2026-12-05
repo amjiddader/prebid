@@ -2,6 +2,7 @@
 # Real client IP comes from 00-cloudflare-realip.conf (CF-Connecting-IP, trusted only from Cloudflare ranges).
 
 limit_req_zone $binary_remote_addr zone=prebid_rl:10m rate=@@RATE_LIMIT_RPS@@r/s;
+limit_req_zone $binary_remote_addr zone=admin_rl:1m rate=10r/m;
 limit_req_status 429;
 
 log_format prebid '$remote_addr [$time_local] "$request" $status $body_bytes_sent '
@@ -11,6 +12,11 @@ log_format prebid '$remote_addr [$time_local] "$request" $status $body_bytes_sen
 upstream prebid_server {
     server 127.0.0.1:@@PBS_PORT@@;
     keepalive 64;
+}
+
+upstream prebid_admin {
+    server 127.0.0.1:@@PBS_ADMIN_PORT@@;
+    keepalive 4;
 }
 
 upstream prebid_cache {
@@ -61,6 +67,8 @@ server {
     location ~ ^/(openrtb2/|cookie_sync$|setuid$|getuids$|optout$|vtrack$|event$|info/|bidders/|status$) {
         proxy_pass http://prebid_server;
     }
+
+@@ADMIN_BLOCK@@
 
     location = /cache {
         proxy_pass http://prebid_cache;

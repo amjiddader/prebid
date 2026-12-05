@@ -1,0 +1,18 @@
+# Adsterra as a custom bidder: alias of the generic OpenRTB adapter "epom".
+# Off until .env has ADSTERRA_ENABLED=yes and ADSTERRA_ENDPOINT=<OpenRTB URL from Adsterra>. See guide.md.
+aliasOf: epom
+disabled: true
+endpoint: "https://set-adsterra-endpoint-in-env.invalid/openrtb2"
+maintainer:
+  email: "ops@furystream.com"
+capabilities:
+  app:
+    mediaTypes:
+      - banner
+      - video
+      - native
+  site:
+    mediaTypes:
+      - banner
+      - video
+      - native

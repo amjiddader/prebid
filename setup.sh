@@ -24,6 +24,7 @@ main() {
   local SSL_DIR=/etc/ssl/cloudflare
   local NGINX_CONF=/etc/nginx/conf.d/prebid-ads.conf
   local NGINX_REALIP=/etc/nginx/conf.d/00-cloudflare-realip.conf
+  local ADMIN_HTPASSWD=/etc/nginx/prebid-admin.htpasswd
   local REDIS_CONF=/etc/redis/redis.conf
   local CF_SCRIPT=/usr/local/sbin/prebid-refresh-cf-ips
   local CF_SNAPSHOT=/usr/local/share/prebid/cloudflare-ips.txt
@@ -68,19 +69,22 @@ Commands (exactly one):
 Options:
   --dry-run     Show every action, change nothing (works without root). Combine with --install,
                 --update or --check. Exits 1 if a real run would be blocked (e.g. empty certificate).
-  --env FILE    Overrides file (KEY=VALUE). Default: ./.env if it exists.
+  --env FILE    Extra overrides file (KEY=VALUE), applied on top of ./.env.
   --no-pull     With --update: skip git pull.
 
 Configuration
-  config.env (in the repo) holds all settings with defaults. Put real values and secrets in ./.env
-  (git-ignored) or --env FILE. Precedence: --env/.env  >  /etc/prebid/prebid.env (deployed)  >  config.env.
+  ./.env (in the repo) is the one settings file: every option, with defaults and secrets. Empty = unset.
+  Precedence: --env FILE  >  ./.env (non-empty values)  >  /etc/prebid/prebid.env (deployed).
+  Values only the server knows (generated passwords) stay in /etc/prebid/prebid.env.
   The merged result is stored in /etc/prebid/prebid.env (root, mode 600). Per-service files:
   /etc/prebid/prebid-server.env and /etc/prebid/prebid-cache.env (read by systemd).
-  To change a value on the server later: edit /etc/prebid/prebid.env, then run --update --no-pull.
+  Change a setting: edit ./.env in the repo, then run --update (add --no-pull to skip git pull).
+  Add a provider/bidder: see guide.md.
 
 Files placed on the server
   /etc/prebid/*.env                  settings (see above)
   /etc/prebid-server/                pbs.yaml, default-request.json, stored/ (JSON, no database)
+  /usr/share/prebid-server/static/bidder-info/<name>.yaml   custom bidders (config/prebid-server/bidders/)
   /etc/prebid-cache/config.yaml
   /etc/ssl/cloudflare/<domain>.pem|key
   /etc/nginx/conf.d/prebid-ads.conf  and 00-cloudflare-realip.conf (real client IP from Cloudflare)
@@ -147,9 +151,12 @@ EOF
   }
 
   merge_env() {
-    [ -r "$REPO_DIR/config.env" ] || die "missing $REPO_DIR/config.env"
-    load_env "$REPO_DIR/config.env" DEF 0
-    local k
+    local def="$REPO_DIR/.env" k
+    [ -r "$def" ] || die "missing $def (the settings file)"
+    load_env "$def" DEF 0
+    if [ "$(( 0$(stat -c '%a' "$def") & 7 ))" -ne 0 ]; then
+      warn "$def is readable by other users on this machine: chmod 600 $def"
+    fi
 
     if [ -e "$DEPLOYED_ENV" ]; then
       if [ -r "$DEPLOYED_ENV" ]; then load_env "$DEPLOYED_ENV" DEP 1
@@ -157,25 +164,18 @@ EOF
       else die "cannot read $DEPLOYED_ENV"; fi
     fi
 
-    local ovr=""
     if [ -n "$ENV_ARG" ]; then
       [ -r "$ENV_ARG" ] || die "--env file not readable: $ENV_ARG"
-      ovr="$ENV_ARG"
-    elif [ -r "$REPO_DIR/.env" ]; then
-      ovr="$REPO_DIR/.env"
-    fi
-    if [ -n "$ovr" ]; then
-      load_env "$ovr" OVR 1
-      info "overrides from $ovr"
-      if [ "$(stat -c '%a' "$ovr")" != "600" ] && [ "$(( 0$(stat -c '%a' "$ovr") & 7 ))" -ne 0 ]; then
-        warn "$ovr is readable by other users: chmod 600 $ovr"
-      fi
+      load_env "$ENV_ARG" OVR 1
+      info "extra overrides from $ENV_ARG"
     fi
 
+    # --env > ./.env (non-empty) > deployed (e.g. generated passwords) > empty
     for k in "${!DEF[@]}" "${!DEP[@]}" "${!OVR[@]}"; do
       if [ -n "${OVR[$k]:-}" ]; then ENV[$k]="${OVR[$k]}"
+      elif [ -n "${DEF[$k]:-}" ]; then ENV[$k]="${DEF[$k]}"
       elif [ -n "${DEP[$k]:-}" ]; then ENV[$k]="${DEP[$k]}"
-      else ENV[$k]="${DEF[$k]:-}"; fi
+      else ENV[$k]=""; fi
     done
   }
 
@@ -218,10 +218,40 @@ EOF
     [[ ${ENV[RATE_LIMIT_RPS]:-} =~ ^[0-9]+$ ]] && [ "${ENV[RATE_LIMIT_RPS]}" -ge 1 ] || fatal "RATE_LIMIT_RPS must be a positive integer"
     [[ ${ENV[RATE_LIMIT_BURST]:-} =~ ^[0-9]+$ ]] || fatal "RATE_LIMIT_BURST must be a non-negative integer"
     case "${ENV[PBS_GDPR_DEFAULT_VALUE]:-}" in 0|1) ;; *) fatal "PBS_GDPR_DEFAULT_VALUE must be 0 or 1" ;; esac
-    for p in CF_IPS_AUTO_REFRESH FIREWALL_CLOUDFLARE_ONLY; do
+    for p in CF_IPS_AUTO_REFRESH FIREWALL_CLOUDFLARE_ONLY ADMIN_ENABLED ADMIN_PPROF; do
       case "${ENV[$p]:-}" in yes|no) ;; *) fatal "$p must be yes or no" ;; esac
     done
+    [[ ${ENV[ADMIN_USER]:-} =~ ^[A-Za-z0-9._-]{3,32}$ ]] || fatal "ADMIN_USER must be 3-32 chars of A-Z a-z 0-9 . _ -"
+    if [ -n "${ENV[ADMIN_PASSWORD]:-}" ] && ! [[ ${ENV[ADMIN_PASSWORD]} =~ ^[A-Za-z0-9._~+=@^*-]{12,128}$ ]]; then
+      fatal "ADMIN_PASSWORD must be 12-128 chars of A-Z a-z 0-9 . _ ~ + = @ ^ * - (or empty to auto-generate)"
+    fi
+    if [ -n "${ENV[ADMIN_ALLOW_IPS]:-}" ]; then
+      local ip
+      IFS=',' read -r -a _ips <<<"${ENV[ADMIN_ALLOW_IPS]// /}"
+      for ip in "${_ips[@]}"; do
+        [[ $ip =~ ^[0-9a-fA-F:.]+(/[0-9]{1,3})?$ ]] || fatal "ADMIN_ALLOW_IPS entry '$ip' is not an IP or CIDR"
+      done
+    fi
+    local b U url_re='^https?://[A-Za-z0-9._~:/?#@!&()*+,=%-]+$'
+    for b in $(custom_bidders); do
+      U="${b^^}"
+      [[ $b =~ ^[a-z0-9]+$ ]] || fatal "bidder file '$b.yaml': name must be lowercase letters/digits only"
+      case "${ENV[${U}_ENABLED]:-no}" in
+        no) ;;
+        yes)
+          [[ ${ENV[${U}_ENDPOINT]:-} =~ $url_re ]] \
+            || fatal "${U}_ENDPOINT must be the provider's OpenRTB URL (http/https) when ${U}_ENABLED=yes"
+          [[ ${ENV[${U}_ENDPOINT]:-} != *.invalid* ]] || fatal "${U}_ENDPOINT is still the placeholder"
+          ;;
+        *) fatal "${U}_ENABLED must be yes or no" ;;
+      esac
+    done
     [ -n "${ENV[CF_CERT_FILE]:-}" ] && [ -n "${ENV[CF_KEY_FILE]:-}" ] || fatal "CF_CERT_FILE and CF_KEY_FILE must be set"
+  }
+
+  custom_bidders() { # names of config/prebid-server/bidders/*.yaml, one per line
+    local f
+    for f in "$REPO_DIR"/config/prebid-server/bidders/*.yaml; do basename "$f" .yaml; done
   }
 
   abs_path() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$REPO_DIR" "$1" ;; esac; }
@@ -282,9 +312,10 @@ EOF
     local f
     for f in config/prebid-server/pbs.yaml config/prebid-server/default-request.json config/prebid-cache/config.yaml \
              config/nginx/ads.conf.template config/nginx/cloudflare-ips.txt config/redis/prebid-cache.conf \
-             scripts/refresh-cloudflare-ips.sh; do
+             config/nginx/admin.location.template scripts/refresh-cloudflare-ips.sh; do
       [ -e "$REPO_DIR/$f" ] || die "repo file missing: $f"
     done
+    [ -d "$REPO_DIR/config/prebid-server/bidders" ] || die "repo dir missing: config/prebid-server/bidders"
     [ -d "$REPO_DIR/config/prebid-server/stored" ] || die "repo dir missing: config/prebid-server/stored"
 
     PBS_DEB="$(pick_deb prebid-server || true)"; PBC_DEB="$(pick_deb prebid-cache || true)"
@@ -421,7 +452,7 @@ EOF
     run install -d -m 755 "$PBS_ETC" "$PBC_ETC"
   }
 
-  gen_deployed_env() { # prints the merged env, laid out like config.env
+  gen_deployed_env() { # prints the merged env, laid out like ./.env
     local line k extra=() seen=" "
     while IFS= read -r line || [ -n "$line" ]; do
       if [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)= ]]; then
@@ -430,12 +461,12 @@ EOF
       else
         printf '%s\n' "$line"
       fi
-    done < "$REPO_DIR/config.env"
+    done < "$REPO_DIR/.env"
     for k in $(printf '%s\n' "${!ENV[@]}" | sort); do
       [[ $seen == *" $k "* ]] || extra+=("$k")
     done
     if [ "${#extra[@]}" -gt 0 ]; then
-      printf '\n# ---- extra keys carried over from the previous deploy / .env ----\n'
+      printf '\n# ---- extra keys carried over from the previous deploy / --env ----\n'
       for k in "${extra[@]}"; do printf '%s="%s"\n' "$k" "${ENV[$k]}"; done
     fi
   }
@@ -444,6 +475,7 @@ EOF
     local prefix="$1" k
     local -A o=()
     if [ "$prefix" = PBS ]; then
+      if [ "${ENV[ADMIN_ENABLED]}" = no ]; then o[PBS_ADMIN_ENABLED]=false; fi
       o[PBS_EXTERNAL_URL]="https://${ENV[DOMAIN]}"
       [ -z "${ENV[COOKIE_DOMAIN]:-}" ] || o[PBS_HOST_COOKIE_DOMAIN]="${ENV[COOKIE_DOMAIN]}"
       o[PBS_CACHE_SCHEME]=http
@@ -451,6 +483,14 @@ EOF
       o[PBS_EXTERNAL_CACHE_SCHEME]=https
       o[PBS_EXTERNAL_CACHE_HOST]="${ENV[DOMAIN]}"
       o[PBS_EXTERNAL_CACHE_PATH]=/cache
+      local b U
+      for b in $(custom_bidders); do
+        U="${b^^}"
+        if [ "${ENV[${U}_ENABLED]:-no}" = yes ]; then
+          o[PBS_ADAPTERS_${U}_DISABLED]=false
+          o[PBS_ADAPTERS_${U}_ENDPOINT]="${ENV[${U}_ENDPOINT]}"
+        fi
+      done
     else
       o[PBC_BACKEND_REDIS_HOST]="${ENV[REDIS_HOST]}"
       o[PBC_BACKEND_REDIS_PORT]="${ENV[REDIS_PORT]}"
@@ -469,6 +509,11 @@ EOF
       if [ "$DRY" -eq 1 ]; then ENV[REDIS_PASSWORD]="dry-run-generated-password"
       else ENV[REDIS_PASSWORD]="$(openssl rand -hex 24)"; fi
       chg "generate REDIS_PASSWORD"
+    fi
+    if [ "${ENV[ADMIN_ENABLED]}" = yes ] && [ -z "${ENV[ADMIN_PASSWORD]:-}" ]; then
+      if [ "$DRY" -eq 1 ]; then ENV[ADMIN_PASSWORD]="dry-run-generated-admin-password"
+      else ENV[ADMIN_PASSWORD]="$(openssl rand -hex 16)"; fi
+      chg "generate ADMIN_PASSWORD (kept in $DEPLOYED_ENV)"
     fi
     install_content "$(gen_deployed_env)" "$DEPLOYED_ENV" 600 root:root env
     install_content "$(gen_service_env PBS)" "$ETC/prebid-server.env" 640 root:prebid env
@@ -489,6 +534,31 @@ EOF
     [ "$FILE_CHANGED" -eq 1 ] && CH_PBS=1
     install_file "$c/prebid-cache/config.yaml" "$PBC_ETC/config.yaml" 644 root:root cfg
     [ "$FILE_CHANGED" -eq 1 ] && CH_PBC=1
+    sync_bidders
+    return 0
+  }
+
+  # Custom bidders are bidder-info YAML files. Prebid Server only reads them from ./static/bidder-info
+  # (relative to its working directory), next to the files shipped in the .deb.
+  sync_bidders() {
+    local dir=/usr/share/prebid-server/static/bidder-info manifest="$PBS_ETC/custom-bidders.list"
+    local b old
+    local -a names
+    mapfile -t names < <(custom_bidders)
+    for b in "${names[@]}"; do
+      install_file "$REPO_DIR/config/prebid-server/bidders/$b.yaml" "$dir/$b.yaml" 644 root:root cfg
+      [ "$FILE_CHANGED" -eq 1 ] && CH_PBS=1
+    done
+    if [ -r "$manifest" ]; then
+      while IFS= read -r old; do
+        [ -n "$old" ] || continue
+        if ! printf '%s\n' "${names[@]}" | grep -qx "$old" && [ -f "$dir/$old.yaml" ]; then
+          chg "remove custom bidder $old (no longer in repo)"
+          run rm -f "$dir/$old.yaml"; CH_PBS=1
+        fi
+      done < "$manifest"
+    fi
+    install_content "$(printf '%s\n' "${names[@]}")" "$manifest" 644 root:root cfg
     return 0
   }
 
@@ -568,10 +638,61 @@ WantedBy=timers.target"
     return 0
   }
 
+  apr1() { # password [salt] : nginx-compatible apr1 hash, password via stdin (never in argv)
+    if [ -n "${2:-}" ]; then printf '%s' "$1" | openssl passwd -apr1 -stdin -salt "$2"
+    else printf '%s' "$1" | openssl passwd -apr1 -stdin; fi
+  }
+
+  step_admin_auth() {
+    local f="$ADMIN_HTPASSWD" cur="" hash="" salt="" _a _b
+    if [ "${ENV[ADMIN_ENABLED]}" != yes ]; then
+      if [ -e "$f" ]; then chg "remove $f (ADMIN_ENABLED=no)"; run rm -f "$f"; CH_NGINX=1; fi
+      return 0
+    fi
+    # Reuse the existing hash while the password is unchanged, so re-runs do not reload nginx.
+    if [ -r "$f" ]; then
+      cur="$(head -n 1 "$f")"
+      if [ "${cur%%:*}" = "${ENV[ADMIN_USER]}" ]; then
+        hash="${cur#*:}"
+        IFS='$' read -r _a _b salt _ <<<"$hash"
+        if [ -n "$salt" ] && [ "$(apr1 "${ENV[ADMIN_PASSWORD]}" "$salt")" = "$hash" ]; then cur="keep"; fi
+      fi
+    fi
+    local grp=www-data
+    getent group www-data >/dev/null 2>&1 || grp=nginx
+    if [ "$cur" = keep ]; then
+      install_content "${ENV[ADMIN_USER]}:$hash" "$f" 640 "root:$grp" nginx
+    else
+      install_content "${ENV[ADMIN_USER]}:$(apr1 "${ENV[ADMIN_PASSWORD]}")" "$f" 640 "root:$grp" nginx
+    fi
+    [ "$FILE_CHANGED" -eq 1 ] && CH_NGINX=1
+    return 0
+  }
+
+  admin_block() { # prints the rendered admin locations (empty when disabled)
+    [ "${ENV[ADMIN_ENABLED]}" = yes ] || return 0
+    local paths='version|currency/rates' link='' guard ip
+    if [ "${ENV[ADMIN_PPROF]}" = yes ]; then paths+='|debug/pprof/.*'; link='<li><a href="/admin/debug/pprof/">pprof</a>'; fi
+    guard="        auth_basic \"Prebid admin\";
+        auth_basic_user_file $ADMIN_HTPASSWD;"
+    if [ -n "${ENV[ADMIN_ALLOW_IPS]:-}" ]; then
+      local -a ips
+      IFS=',' read -r -a ips <<<"${ENV[ADMIN_ALLOW_IPS]// /}"
+      for ip in "${ips[@]}"; do guard+=$'\n'"        allow $ip;"; done
+      guard+=$'\n'"        deny all;"
+    fi
+    guard+="
+        limit_req zone=admin_rl burst=10 nodelay;
+        add_header Cache-Control \"no-store\" always;"
+    render "$REPO_DIR/config/nginx/admin.location.template" "ADMIN_GUARD=$guard" "ADMIN_PATHS=$paths" "ADMIN_PPROF_LINK=$link"
+  }
+
   step_nginx() {
     step "nginx site for ${ENV[DOMAIN]}"
+    step_admin_auth
     install_content "$(render "$REPO_DIR/config/nginx/ads.conf.template" \
-      "SSL_CERT=$SSL_DIR/${ENV[DOMAIN]}.pem" "SSL_KEY=$SSL_DIR/${ENV[DOMAIN]}.key")" \
+      "SSL_CERT=$SSL_DIR/${ENV[DOMAIN]}.pem" "SSL_KEY=$SSL_DIR/${ENV[DOMAIN]}.key" \
+      "ADMIN_BLOCK=$(admin_block)")" \
       "$NGINX_CONF" 644 root:root nginx
     [ "$FILE_CHANGED" -eq 1 ] && CH_NGINX=1
     if [ "$DRY" -eq 0 ]; then
@@ -671,6 +792,16 @@ WantedBy=timers.target"
     if [ -n "$uuid" ] && "${via[@]}" "https://$d/cache?uuid=$uuid" | grep -q healthcheck; then ok "cache write+read through nginx and Redis"
     else hc_fail "cache round trip via https://$d/cache (response: ${resp:0:120})"; fi
 
+    if [ "${ENV[ADMIN_ENABLED]}" = yes ]; then
+      local code
+      code="$("${via[@]}" -o /dev/null -w '%{http_code}' "https://$d/admin/version" || true)"
+      [ "$code" = 401 ] && ok "/admin/version rejects requests without credentials (401)" || hc_fail "/admin/version without login returned $code, expected 401"
+      code="$("${via[@]}" -o /dev/null -w '%{http_code}' "https://$d/admin/" || true)"
+      [ "$code" = 401 ] && ok "/admin/ index rejects requests without credentials (401)" || hc_fail "/admin/ without login returned $code, expected 401"
+      code="$("${via[@]}" -K - -o /dev/null -w '%{http_code}' "https://$d/admin/version" <<<"user = \"${ENV[ADMIN_USER]}:${ENV[ADMIN_PASSWORD]}\"" || true)"
+      [ "$code" = 200 ] && ok "/admin/version with login = 200" || hc_fail "/admin/version with login returned $code, expected 200"
+    fi
+
     # A direct (non-Cloudflare) client must not be able to forge its IP via CF-Connecting-IP.
     "${via[@]}" -o /dev/null -H 'CF-Connecting-IP: 203.0.113.77' "https://$d/status" || true
     sleep 1
@@ -707,6 +838,9 @@ WantedBy=timers.target"
       info "journalctl -u prebid-server -u prebid-cache -u redis-server -n 50 --no-pager"
       info "tail /var/log/nginx/prebid-ads.error.log"
       return 1
+    fi
+    if [ "${ENV[ADMIN_ENABLED]}" = yes ]; then
+      info "admin: https://${ENV[DOMAIN]}/admin/  user '${ENV[ADMIN_USER]}'  password: sudo grep ^ADMIN_PASSWORD $DEPLOYED_ENV"
     fi
     ok "https://${ENV[DOMAIN]} is live. Cloudflare SSL mode must be 'Full (strict)'."
     info "backups of replaced files: $BACKUP_DIR (if any)"

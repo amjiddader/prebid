@@ -1,11 +1,14 @@
 # Prebid Server defaults. Managed by setup.sh (copied to /etc/prebid-server/pbs.yaml).
 # Environment variables (PBS_*, from /etc/prebid/prebid-server.env) override anything here.
+# Settings are normally changed in the repo's .env, providers are added per guide.md.
 # Listens on localhost only; nginx is the public entry point.
 host: 127.0.0.1
 port: 8000
 admin_port: 6060
 status_response: "ok"
-enable_gzip: false            # nginx/Cloudflare handle compression
+compression:
+  response:
+    enable_gzip: false        # Cloudflare compresses at the edge
 max_request_size: 262144
 
 # Overridden by env when DOMAIN is set (setup.sh derives these).

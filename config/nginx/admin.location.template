@@ -1,0 +1,27 @@
+    # Prebid Server admin endpoints (127.0.0.1 admin port), protected by basic auth over HTTPS.
+    location = /admin { return 301 /admin/; }
+
+    location = /admin/ {
+@@ADMIN_GUARD@@
+        # `return` runs in the rewrite phase, before auth. try_files runs after it, so the
+        # index page is only reachable with valid credentials.
+        try_files /__prebid_admin_none @admin_index;
+    }
+
+    location @admin_index {
+        default_type text/html;
+        return 200 '<!doctype html><meta name="robots" content="noindex"><title>Prebid admin</title><h3>Prebid Server admin</h3><ul><li><a href="/admin/version">version</a><li><a href="/admin/currency/rates">currency rates</a>@@ADMIN_PPROF_LINK@@</ul>';
+    }
+
+    location ~ ^/admin/(@@ADMIN_PATHS@@)$ {
+@@ADMIN_GUARD@@
+        limit_except GET HEAD { deny all; }
+        proxy_read_timeout 70s;   # pprof profile defaults to 30s
+        # Re-declared on purpose: a proxy_set_header in a location discards the server-level ones.
+        proxy_set_header Authorization "";
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_pass http://prebid_admin/$1$is_args$args;
+    }
