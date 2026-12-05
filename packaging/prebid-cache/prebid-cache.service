@@ -1,0 +1,35 @@
+[Unit]
+Description=Prebid Cache
+Documentation=https://github.com/prebid/prebid-cache
+After=network-online.target redis-server.service
+Wants=network-online.target redis-server.service
+
+[Service]
+Type=simple
+User=prebid
+Group=prebid
+# Config is read from /etc/prebid-cache/config.yaml
+WorkingDirectory=/etc/prebid-cache
+EnvironmentFile=-/etc/prebid/prebid-cache.env
+ExecStart=/usr/bin/prebid-cache
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+# Prebid Cache binds to all interfaces and has no bind-address option, so the kernel
+# is told to accept traffic from and to loopback only (Redis and nginx are both local).
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+Package: prebid-server
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Furystream <ops@furystream.com>
+Section: net
+Priority: optional
+Homepage: https://github.com/prebid/prebid-server
+Description: Prebid Server (static build)
+ Self-contained Prebid Server binary with bidder metadata, a hardened
+ systemd unit and a dedicated "prebid" system user. Configuration lives in
+ /etc/prebid-server and /etc/prebid and is installed by the deploy script.

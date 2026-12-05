@@ -1,0 +1,28 @@
+# Prebid Cache defaults. Managed by setup.sh (copied to /etc/prebid-cache/config.yaml).
+# Environment variables (PBC_*, from /etc/prebid/prebid-cache.env) override anything here.
+# Listens on localhost only; nginx exposes /cache publicly.
+port: 2424
+admin_port: 2525
+log:
+  level: info
+
+backend:
+  type: redis
+  redis:
+    host: 127.0.0.1
+    port: 6379
+    password: ""              # set from REDIS_PASSWORD
+    db: 0
+    expiration: 15            # minutes, default TTL
+
+request_limits:
+  allow_setting_keys: false
+  max_size_bytes: 102400
+  max_num_values: 10
+  max_ttl_seconds: 900
+
+routes:
+  allow_public_write: true
+
+compression:
+  type: snappy

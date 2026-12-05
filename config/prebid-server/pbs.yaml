@@ -1,0 +1,47 @@
+# Prebid Server defaults. Managed by setup.sh (copied to /etc/prebid-server/pbs.yaml).
+# Environment variables (PBS_*, from /etc/prebid/prebid-server.env) override anything here.
+# Listens on localhost only; nginx is the public entry point.
+host: 127.0.0.1
+port: 8000
+admin_port: 6060
+status_response: "ok"
+enable_gzip: false            # nginx/Cloudflare handle compression
+max_request_size: 262144
+
+# Overridden by env when DOMAIN is set (setup.sh derives these).
+external_url: https://ads.furystream.com
+host_cookie:
+  domain: furystream.com
+  ttl_days: 90
+
+gdpr:
+  enabled: true
+  default_value: "0"          # PBS_GDPR_DEFAULT_VALUE
+
+auction_timeouts_ms:
+  default: 1000
+  max: 2000
+
+# Prebid Cache is on localhost; the public URL (nginx /cache) is what browsers use.
+cache:
+  scheme: http
+  host: 127.0.0.1:2424
+  query: uuid=%PBS_CACHE_UUID%
+  expected_millis: 10
+external_cache:
+  scheme: https
+  host: ads.furystream.com
+  path: /cache
+
+# No database: stored requests/imps and the default request are JSON files in this repo.
+# Files are read at startup, so changes need a restart (setup.sh --update does that).
+stored_requests:
+  filesystem:
+    enabled: true
+    directorypath: /etc/prebid-server/stored
+default_request:
+  type: file
+  file:
+    name: /etc/prebid-server/default-request.json
+
+account_required: false

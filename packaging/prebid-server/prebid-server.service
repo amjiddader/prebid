@@ -1,0 +1,31 @@
+[Unit]
+Description=Prebid Server
+Documentation=https://docs.prebid.org/prebid-server/overview/prebid-server-overview.html
+After=network-online.target prebid-cache.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=prebid
+Group=prebid
+# Prebid Server loads static/ and pbs.yaml relative to its working directory.
+WorkingDirectory=/usr/share/prebid-server
+EnvironmentFile=-/etc/prebid/prebid-server.env
+ExecStart=/usr/bin/prebid-server
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

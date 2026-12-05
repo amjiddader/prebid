@@ -1,0 +1,11 @@
+{
+  "tmax": 1000,
+  "ext": {
+    "prebid": {
+      "targeting": {},
+      "cache": {
+        "bids": {}
+      }
+    }
+  }
+}

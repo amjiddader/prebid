@@ -1,0 +1,11 @@
+Package: prebid-cache
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Furystream <ops@furystream.com>
+Section: net
+Priority: optional
+Homepage: https://github.com/prebid/prebid-cache
+Description: Prebid Cache (static build)
+ Self-contained Prebid Cache binary with a hardened systemd unit and a
+ dedicated "prebid" system user. Configuration lives in /etc/prebid-cache
+ and /etc/prebid and is installed by the deploy script.

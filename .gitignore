@@ -29,3 +29,11 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# --- prebid deploy ---
+# Local deploy overrides (secrets). Never commit.
+/.env
+# Cloudflare Origin private key. Remove this line only if the repo is private and you accept that.
+/certs/cloudflare-origin.key
+# Build workspace
+/build/

@@ -1,0 +1,123 @@
+name: build-deb
+
+# Builds static Prebid Server and Prebid Cache binaries, packs them as .deb files
+# and commits them to debs/ so that `bash setup.sh` needs no compiler on the server.
+on:
+  workflow_dispatch:
+    inputs:
+      pbs_version:
+        description: "Prebid Server tag (empty = packaging/versions.env)"
+        required: false
+        default: ""
+      pbc_version:
+        description: "Prebid Cache tag (empty = packaging/versions.env)"
+        required: false
+        default: ""
+  push:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/build-deb.yml"
+
+concurrency:
+  group: build-deb
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve versions
+        id: v
+        run: |
+          set -euo pipefail
+          . packaging/versions.env
+          PBS="${{ github.event.inputs.pbs_version }}"; PBS="${PBS:-$PBS_VERSION}"
+          PBC="${{ github.event.inputs.pbc_version }}"; PBC="${PBC:-$PBC_VERSION}"
+          re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          [[ "$PBS" =~ $re ]] || { echo "bad Prebid Server tag: $PBS"; exit 1; }
+          [[ "$PBC" =~ $re ]] || { echo "bad Prebid Cache tag: $PBC"; exit 1; }
+          echo "pbs=$PBS"  >> "$GITHUB_OUTPUT"
+          echo "pbc=$PBC"  >> "$GITHUB_OUTPUT"
+          echo "rev=$PKG_REVISION" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch upstream sources
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${{ steps.v.outputs.pbs }}" https://github.com/prebid/prebid-server.git build/prebid-server
+          git clone --depth 1 --branch "${{ steps.v.outputs.pbc }}" https://github.com/prebid/prebid-cache.git  build/prebid-cache
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: build/prebid-server/go.mod
+          cache-dependency-path: |
+            build/prebid-server/go.sum
+            build/prebid-cache/go.sum
+
+      - name: Compile (static, ${{ matrix.arch }})
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/out
+          (cd build/prebid-server && go build -trimpath -ldflags="-s -w" -o ../out/prebid-server .)
+          (cd build/prebid-cache  && go build -trimpath -ldflags="-s -w" -o ../out/prebid-cache  .)
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          rev="${{ steps.v.outputs.rev }}"
+          pbs="${{ steps.v.outputs.pbs }}"; pbc="${{ steps.v.outputs.pbc }}"
+          packaging/build-deb.sh --pkg prebid-server --version "${pbs#v}-$rev" --arch "${{ matrix.arch }}" \
+            --binary build/out/prebid-server --static build/prebid-server/static --out build/debs
+          packaging/build-deb.sh --pkg prebid-cache  --version "${pbc#v}-$rev" --arch "${{ matrix.arch }}" \
+            --binary build/out/prebid-cache --out build/debs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debs-${{ matrix.arch }}
+          path: build/debs/*.deb
+          if-no-files-found: error
+
+  commit:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: debs-*
+          merge-multiple: true
+          path: new-debs
+
+      - name: Replace debs/ and push
+        run: |
+          set -euo pipefail
+          mkdir -p debs
+          for f in new-debs/*.deb; do
+            base="$(basename "$f")"
+            pkg="${base%%_*}"; arch="${base##*_}"
+            # keep a single version per package and architecture
+            find debs -maxdepth 1 -name "${pkg}_*_${arch}" -not -name "$base" -delete
+            cp "$f" "debs/$base"
+          done
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add debs
+          if git diff --cached --quiet; then echo "debs unchanged"; exit 0; fi
+          git commit -m "build-deb: update debs [skip ci]"
+          git pull --rebase
+          git push

@@ -1,0 +1,72 @@
+# Managed by setup.sh. Rendered to /etc/nginx/conf.d/prebid-ads.conf
+# Real client IP comes from 00-cloudflare-realip.conf (CF-Connecting-IP, trusted only from Cloudflare ranges).
+
+limit_req_zone $binary_remote_addr zone=prebid_rl:10m rate=@@RATE_LIMIT_RPS@@r/s;
+limit_req_status 429;
+
+log_format prebid '$remote_addr [$time_local] "$request" $status $body_bytes_sent '
+                  '"$http_user_agent" cf_ray=$http_cf_ray country=$http_cf_ipcountry '
+                  'edge=$realip_remote_addr rt=$request_time urt=$upstream_response_time';
+
+upstream prebid_server {
+    server 127.0.0.1:@@PBS_PORT@@;
+    keepalive 64;
+}
+
+upstream prebid_cache {
+    server 127.0.0.1:@@PBC_PORT@@;
+    keepalive 32;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name @@DOMAIN@@;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name @@DOMAIN@@;
+
+    ssl_certificate     @@SSL_CERT@@;
+    ssl_certificate_key @@SSL_KEY@@;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_session_cache   shared:prebid_ssl:10m;
+    ssl_session_timeout 1h;
+
+    access_log /var/log/nginx/prebid-ads.access.log prebid;
+    error_log  /var/log/nginx/prebid-ads.error.log warn;
+
+    server_tokens off;
+    client_max_body_size @@CLIENT_MAX_BODY_SIZE@@;
+    limit_req zone=prebid_rl burst=@@RATE_LIMIT_BURST@@ nodelay;
+
+    # Upstreams see one normalized client IP (the real one resolved by the realip module).
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header CF-IPCountry $http_cf_ipcountry;
+    proxy_set_header CF-Ray $http_cf_ray;
+    proxy_connect_timeout 2s;
+    proxy_send_timeout 10s;
+    proxy_read_timeout 10s;
+
+    # CORS is handled by Prebid Server / Prebid Cache themselves. Do not add headers here.
+
+    location ~ ^/(openrtb2/|cookie_sync$|setuid$|getuids$|optout$|vtrack$|event$|info/|bidders/|status$) {
+        proxy_pass http://prebid_server;
+    }
+
+    location = /cache {
+        proxy_pass http://prebid_cache;
+    }
+
+    location / {
+        return 404;
+    }
+}
